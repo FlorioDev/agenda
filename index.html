@@ -84,49 +84,21 @@ textarea{min-height:100px;resize:vertical}
 .acts #del{margin-right:auto}
 #toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:12px;font-size:.9rem;opacity:0;pointer-events:none;transition:opacity .25s;max-width:90%;text-align:center}
 #toast.show{opacity:1}
-.hdr-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#who{font-size:.85rem;color:var(--mut);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#login{display:none;min-height:80vh;align-items:center;justify-content:center;padding:20px}
-body.guest #login{display:flex}
-body.boot #login{display:none}
-body.guest #app,body.guest .fab{display:none}
-.lcard{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:34px 26px;max-width:380px;text-align:center;box-shadow:0 10px 30px rgba(21,32,43,.08)}
-.lcard p{color:var(--mut);margin:10px 0 22px}
-#lerr{color:var(--red);font-size:.85rem;margin-top:14px;overflow-wrap:anywhere}
-#lerr.ok{color:var(--grn)}
-.lcard .btn{width:100%}
-.sep{color:var(--mut);font-size:.8rem;margin:20px 0 12px}
-.eform{padding:0;gap:10px}
-.eform input{border:1px solid var(--line);border-radius:12px;padding:12px;font-size:1rem;background:#fff;width:100%}
-.eform input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-s)}
-.erow{display:flex;gap:8px}
-.erow .btn{flex:1}
+.sync{display:inline-block;font-size:.82rem;font-weight:600;padding:4px 12px;border-radius:999px;background:#EEF2F8;color:var(--mut);margin:-6px 0 14px}
+.sync.ok{background:var(--grn-s);color:var(--grn)}
+.sync.err{display:block;background:var(--red-s);color:var(--red);border-radius:12px;padding:10px 14px;line-height:1.4}
+.sync:empty{display:none}
 @media (max-width:520px){.row{grid-template-columns:1fr}h1{font-size:1.6rem}dialog{margin:auto auto 12px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
-<body class="guest boot">
-<main id="login">
-  <div class="lcard">
-    <h1>Minha agenda</h1>
-    <p>Entre para guardar suas tarefas e usá-las no PC e no celular.</p>
-    <button class="btn pri" id="gbtn" type="button">Entrar com Google</button>
-    <div class="sep">ou use e-mail e senha</div>
-    <form id="eform" class="eform">
-      <input id="e-mail" type="email" placeholder="E-mail" autocomplete="email" required>
-      <input id="e-pass" type="password" placeholder="Senha (mínimo 6 caracteres)" autocomplete="current-password" minlength="6" required>
-      <button class="btn pri" type="submit">Entrar</button>
-      <div class="erow"><button class="btn" type="button" id="e-new">Criar conta</button><button class="btn" type="button" id="e-reset">Esqueci a senha</button></div>
-    </form>
-    <div id="lerr" role="alert"></div>
-  </div>
-</main>
-
-<div class="wrap" id="app">
+<body>
+<div class="wrap">
   <header>
     <div><h1>Minha agenda</h1><div class="date" id="today"></div></div>
-    <div class="hdr-r"><span id="who"></span><button class="btn" id="bell" type="button">Ativar avisos</button><button class="btn" id="out" type="button">Sair</button></div>
+    <button class="btn" id="bell" type="button">Ativar avisos</button>
   </header>
+  <div id="sync" class="sync" role="status"></div>
 
   <div class="quick">
     <input id="quick" type="text" placeholder="Escreva uma tarefa e aperte Enter" aria-label="Nova tarefa rápida" autocomplete="off">
@@ -174,7 +146,6 @@ body.guest #app,body.guest .fab{display:none}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, query, orderBy, onSnapshot, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 /* Analytics desativado (não é necessário para a agenda). Para ligar de novo:
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics.js";
@@ -192,29 +163,27 @@ const firebaseConfig = {
   measurementId: "G-MMRBKYECH3"
 };
 const app = initializeApp(firebaseConfig);
-let auth, authErr;
-try{ auth = getAuth(app); }catch(e){ authErr = e; console.error(e); }
 let db;
 try{ db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }  // funciona offline
 catch(e){ db = getFirestore(app); }
 
-/* Dados em: usuarios/{uid}/tarefas/{id}  (cada pessoa só enxerga os próprios dados)
+/* Dados em: tarefas/{id}  (acesso aberto, sem login)
    REGRAS DO FIRESTORE (cole em Firestore > Regras > Publicar):
    rules_version = '2';
    service cloud.firestore {
      match /databases/{database}/documents {
-       match /usuarios/{uid}/tarefas/{id} {
-         allow read, write: if request.auth != null && request.auth.uid == uid;
+       match /tarefas/{id} {
+         allow read, write: if true;
        }
      }
    }
 */
 
-/* Armazenamento antigo (localStorage), mantido só para importar tarefas já criadas neste navegador */
-const LocalStore = {
-  key: 'agenda.tarefas.v1', flag: 'agenda.migrado',
-  pending(){ try{ if(localStorage.getItem(this.flag)) return []; return JSON.parse(localStorage.getItem(this.key)) || []; }catch(e){ return []; } },
-  done(){ try{ localStorage.setItem(this.flag,'1'); }catch(e){} }
+/* Cópia local das tarefas (localStorage): serve de reserva se a nuvem falhar e para enviar tarefas antigas ao Firestore */
+const Cache = {
+  key: 'agenda.tarefas.v1',
+  get(){ try{ return JSON.parse(localStorage.getItem(this.key)) || []; }catch(e){ return []; } },
+  set(t){ try{ localStorage.setItem(this.key, JSON.stringify(t)); }catch(e){} }
 };
 /* Versão anterior do Store, desativada (guardada como referência):
 const Store = {
@@ -224,28 +193,48 @@ const Store = {
 };
 */
 
+function setSync(kind, msg){ const e = $('#sync'); e.className = 'sync ' + kind; e.textContent = msg; }
+function syncMsg(err){
+  const c = err && err.code;
+  if(c === 'permission-denied') return 'Sem permissão no Firestore: publique as regras em Firestore > Regras e recarregue a página. Por enquanto as tarefas ficam só neste navegador.';
+  if(c === 'unavailable') return 'Sem conexão com o Firebase. As tarefas ficam neste aparelho e serão enviadas quando voltar.';
+  return 'Não salvou na nuvem (' + (c || (err && err.message) || 'erro') + '). As tarefas ficam só neste navegador.';
+}
+
 const Store = {
-  uid: null, unsub: null, last: new Set(),
-  start(uid, onData){
-    this.uid = uid; let first = true;
-    const q = query(collection(db,'usuarios',uid,'tarefas'), orderBy('pos'));
-    this.unsub = onSnapshot(q, snap => {
-      if(!first && snap.metadata.hasPendingWrites) return;      // ignora o eco das próprias gravações
+  last: new Set(), blocked: false, inflight: 0, onData: null,
+  start(onData){
+    this.onData = onData; let first = true, shown = false;
+    const q = query(collection(db,'tarefas'), orderBy('pos'));
+    onSnapshot(q, { includeMetadataChanges:true }, snap => {
+      // ignora: nuvem bloqueada, gravação em andamento (inclui o "desfazer" quando a regra nega) e eco local
+      if(this.blocked || this.inflight > 0 || snap.metadata.hasPendingWrites) return;
       const arr = snap.docs.map(d => ({ ...d.data(), id:d.id }));
-      const old = first && !arr.length ? LocalStore.pending() : [];
-      first = false; this.last = new Set(arr.map(t => t.id));
-      if(old.length){ onData(old); this.save(old); LocalStore.done(); toast('Tarefas deste navegador importadas'); }
-      else onData(arr);
-    }, err => { console.error(err); toast('Sem acesso aos dados. Confira as regras do Firestore.'); });
+      if(snap.metadata.fromCache && !arr.length){                   // o servidor ainda não respondeu
+        if(!shown){ shown = true; onData(Cache.get()); setSync('wait','Conectando…'); }
+        return;
+      }
+      const wasFirst = first; first = false;
+      this.last = new Set(arr.map(t => t.id));
+      const local = Cache.get();
+      if(wasFirst && !arr.length && local.length){                  // nuvem vazia: envia as tarefas deste navegador (uma vez)
+        onData(local); this.save(local); toast('Tarefas deste navegador enviadas para a nuvem');
+      }else{ onData(arr); Cache.set(arr); setSync('ok','Sincronizado com a nuvem'); }
+    }, err => { console.error(err); this.blocked = true; onData(Cache.get()); setSync('err', syncMsg(err)); });
   },
-  stop(){ if(this.unsub) this.unsub(); this.unsub = null; this.uid = null; this.last = new Set(); },
   async save(tasks){
-    if(!this.uid) return;
+    Cache.set(tasks);
     const b = writeBatch(db), ids = new Set(tasks.map(t => t.id));
-    this.last.forEach(id => { if(!ids.has(id)) b.delete(doc(db,'usuarios',this.uid,'tarefas',id)); });
-    tasks.forEach((t,i) => b.set(doc(db,'usuarios',this.uid,'tarefas',t.id), { ...t, pos:i }));
-    this.last = ids;
-    try{ await b.commit(); }catch(e){ console.error(e); toast('Não foi possível salvar. Confira a conexão e as regras.'); }
+    this.last.forEach(id => { if(!ids.has(id)) b.delete(doc(db,'tarefas',id)); });
+    tasks.forEach((t,i) => b.set(doc(db,'tarefas',t.id), { ...t, pos:i }));
+    this.last = ids; this.inflight++;
+    setSync('wait', navigator.onLine === false ? 'Sem internet: salvo neste aparelho, será enviado ao reconectar' : 'Salvando…');
+    try{ await b.commit(); this.blocked = false; setSync('ok','Salvo na nuvem'); }
+    catch(e){
+      console.error(e); this.blocked = true; setSync('err', syncMsg(e));
+      setTimeout(() => this.onData && this.onData(Cache.get()), 0);   // mantém na tela o que a nuvem não aceitou
+    }
+    finally{ this.inflight--; }
   }
 };
 
@@ -442,68 +431,11 @@ function tick(){
   if(!drag) render();
 }
 
-/* ============ LOGIN E INÍCIO ============ */
-const say = (m, ok) => { const e = $('#lerr'); e.textContent = m || ''; e.className = ok ? 'ok' : ''; };
-const authMsg = e => ({
-  'auth/unauthorized-domain':'Este endereço não está autorizado. Adicione-o em Authentication > Configurações > Domínios autorizados.',
-  'auth/operation-not-supported-in-this-environment':'Abra a agenda por http://localhost ou pelo endereço hospedado, não direto do arquivo.',
-  'auth/operation-not-allowed':'Este método de login está desativado. Ative-o em Authentication > Método de login.',
-  'auth/invalid-credential':'E-mail ou senha incorretos.',
-  'auth/wrong-password':'E-mail ou senha incorretos.',
-  'auth/user-not-found':'Não existe conta com este e-mail. Use "Criar conta".',
-  'auth/email-already-in-use':'Este e-mail já tem conta. Use "Entrar".',
-  'auth/weak-password':'A senha precisa ter pelo menos 6 caracteres.',
-  'auth/invalid-email':'E-mail inválido.',
-  'auth/too-many-requests':'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
-  'auth/network-request-failed':'Sem conexão com a internet.'
-}[e.code] || ('Não foi possível entrar ('+(e.code || e.message)+').'));
-const noAuth = () => { say('Não foi possível iniciar o login ('+((authErr && authErr.code) || 'erro')+'). Abra por http://localhost ou pelo endereço hospedado.'); return true; };
-
-$('#gbtn').onclick = async () => {
-  if(!auth && noAuth()) return;
-  say('');
-  const p = new GoogleAuthProvider();
-  try{ await signInWithPopup(auth, p); }
-  catch(e){
-    if(e.code === 'auth/popup-blocked') return signInWithRedirect(auth, p);
-    if(e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') say(authMsg(e));
-  }
-};
-$('#eform').addEventListener('submit', async e => {
-  e.preventDefault(); if(!auth && noAuth()) return; say('');
-  try{ await signInWithEmailAndPassword(auth, $('#e-mail').value.trim(), $('#e-pass').value); }
-  catch(err){ say(authMsg(err)); }
-});
-$('#e-new').onclick = async () => {
-  if(!auth && noAuth()) return;
-  if(!$('#eform').reportValidity()) return; say('');
-  try{ await createUserWithEmailAndPassword(auth, $('#e-mail').value.trim(), $('#e-pass').value); }
-  catch(err){ say(authMsg(err)); }
-};
-$('#e-reset').onclick = async () => {
-  if(!auth && noAuth()) return;
-  const m = $('#e-mail').value.trim();
-  if(!m) return say('Digite seu e-mail no campo acima e toque em "Esqueci a senha".');
-  try{ await sendPasswordResetEmail(auth, m); say('Enviamos um link para redefinir a senha. Confira também o spam.', true); }
-  catch(err){ say(authMsg(err)); }
-};
-$('#out').onclick = () => { if(auth) signOut(auth); };
-
+/* ============ INÍCIO ============ */
 updateBell(); render();
 setInterval(tick, 15000);
 document.addEventListener('visibilitychange', () => { if(!document.hidden) tick(); });
-
-if(!auth){ document.body.classList.remove('boot'); noAuth(); }
-else{
-  setTimeout(() => document.body.classList.remove('boot'), 3000);   // garante que a tela de entrada apareça
-  onAuthStateChanged(auth, user => {
-    Store.stop(); document.body.classList.remove('boot');
-    if(!user){ tasks = []; document.body.classList.add('guest'); render(); return; }
-    document.body.classList.remove('guest');
-    $('#who').textContent = user.displayName || user.email || '';
-    Store.start(user.uid, arr => { tasks = arr; render(); tick(); });
-  });
-}
+Store.start(arr => { if(drag) return; tasks = arr; render(); tick(); });
 </script>
 </body>
 </html>

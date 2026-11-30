@@ -92,7 +92,15 @@ body.boot #login{display:none}
 body.guest #app,body.guest .fab{display:none}
 .lcard{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:34px 26px;max-width:380px;text-align:center;box-shadow:0 10px 30px rgba(21,32,43,.08)}
 .lcard p{color:var(--mut);margin:10px 0 22px}
-#lerr{color:var(--red);font-size:.85rem;margin-top:14px}
+#lerr{color:var(--red);font-size:.85rem;margin-top:14px;overflow-wrap:anywhere}
+#lerr.ok{color:var(--grn)}
+.lcard .btn{width:100%}
+.sep{color:var(--mut);font-size:.8rem;margin:20px 0 12px}
+.eform{padding:0;gap:10px}
+.eform input{border:1px solid var(--line);border-radius:12px;padding:12px;font-size:1rem;background:#fff;width:100%}
+.eform input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-s)}
+.erow{display:flex;gap:8px}
+.erow .btn{flex:1}
 @media (max-width:520px){.row{grid-template-columns:1fr}h1{font-size:1.6rem}dialog{margin:auto auto 12px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -103,6 +111,13 @@ body.guest #app,body.guest .fab{display:none}
     <h1>Minha agenda</h1>
     <p>Entre para guardar suas tarefas e usá-las no PC e no celular.</p>
     <button class="btn pri" id="gbtn" type="button">Entrar com Google</button>
+    <div class="sep">ou use e-mail e senha</div>
+    <form id="eform" class="eform">
+      <input id="e-mail" type="email" placeholder="E-mail" autocomplete="email" required>
+      <input id="e-pass" type="password" placeholder="Senha (mínimo 6 caracteres)" autocomplete="current-password" minlength="6" required>
+      <button class="btn pri" type="submit">Entrar</button>
+      <div class="erow"><button class="btn" type="button" id="e-new">Criar conta</button><button class="btn" type="button" id="e-reset">Esqueci a senha</button></div>
+    </form>
     <div id="lerr" role="alert"></div>
   </div>
 </main>
@@ -159,7 +174,7 @@ body.guest #app,body.guest .fab{display:none}
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, query, orderBy, onSnapshot, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 /* Analytics desativado (não é necessário para a agenda). Para ligar de novo:
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-analytics.js";
@@ -177,7 +192,8 @@ const firebaseConfig = {
   measurementId: "G-MMRBKYECH3"
 };
 const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+let auth, authErr;
+try{ auth = getAuth(app); }catch(e){ authErr = e; console.error(e); }
 let db;
 try{ db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }  // funciona offline
 catch(e){ db = getFirestore(app); }
@@ -427,33 +443,67 @@ function tick(){
 }
 
 /* ============ LOGIN E INÍCIO ============ */
+const say = (m, ok) => { const e = $('#lerr'); e.textContent = m || ''; e.className = ok ? 'ok' : ''; };
+const authMsg = e => ({
+  'auth/unauthorized-domain':'Este endereço não está autorizado. Adicione-o em Authentication > Configurações > Domínios autorizados.',
+  'auth/operation-not-supported-in-this-environment':'Abra a agenda por http://localhost ou pelo endereço hospedado, não direto do arquivo.',
+  'auth/operation-not-allowed':'Este método de login está desativado. Ative-o em Authentication > Método de login.',
+  'auth/invalid-credential':'E-mail ou senha incorretos.',
+  'auth/wrong-password':'E-mail ou senha incorretos.',
+  'auth/user-not-found':'Não existe conta com este e-mail. Use "Criar conta".',
+  'auth/email-already-in-use':'Este e-mail já tem conta. Use "Entrar".',
+  'auth/weak-password':'A senha precisa ter pelo menos 6 caracteres.',
+  'auth/invalid-email':'E-mail inválido.',
+  'auth/too-many-requests':'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+  'auth/network-request-failed':'Sem conexão com a internet.'
+}[e.code] || ('Não foi possível entrar ('+(e.code || e.message)+').'));
+const noAuth = () => { say('Não foi possível iniciar o login ('+((authErr && authErr.code) || 'erro')+'). Abra por http://localhost ou pelo endereço hospedado.'); return true; };
+
 $('#gbtn').onclick = async () => {
-  $('#lerr').textContent = '';
+  if(!auth && noAuth()) return;
+  say('');
   const p = new GoogleAuthProvider();
   try{ await signInWithPopup(auth, p); }
   catch(e){
     if(e.code === 'auth/popup-blocked') return signInWithRedirect(auth, p);
-    const m = {
-      'auth/unauthorized-domain':'Este endereço não está autorizado. Adicione-o em Authentication > Configurações > Domínios autorizados.',
-      'auth/operation-not-supported-in-this-environment':'Abra a agenda por http://localhost ou pelo endereço hospedado, não direto do arquivo.',
-      'auth/operation-not-allowed':'Ative o login com Google em Authentication > Método de login.'
-    }[e.code];
-    if(e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') $('#lerr').textContent = m || ('Não foi possível entrar ('+e.code+').');
+    if(e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') say(authMsg(e));
   }
 };
-$('#out').onclick = () => signOut(auth);
+$('#eform').addEventListener('submit', async e => {
+  e.preventDefault(); if(!auth && noAuth()) return; say('');
+  try{ await signInWithEmailAndPassword(auth, $('#e-mail').value.trim(), $('#e-pass').value); }
+  catch(err){ say(authMsg(err)); }
+});
+$('#e-new').onclick = async () => {
+  if(!auth && noAuth()) return;
+  if(!$('#eform').reportValidity()) return; say('');
+  try{ await createUserWithEmailAndPassword(auth, $('#e-mail').value.trim(), $('#e-pass').value); }
+  catch(err){ say(authMsg(err)); }
+};
+$('#e-reset').onclick = async () => {
+  if(!auth && noAuth()) return;
+  const m = $('#e-mail').value.trim();
+  if(!m) return say('Digite seu e-mail no campo acima e toque em "Esqueci a senha".');
+  try{ await sendPasswordResetEmail(auth, m); say('Enviamos um link para redefinir a senha. Confira também o spam.', true); }
+  catch(err){ say(authMsg(err)); }
+};
+$('#out').onclick = () => { if(auth) signOut(auth); };
 
 updateBell(); render();
 setInterval(tick, 15000);
 document.addEventListener('visibilitychange', () => { if(!document.hidden) tick(); });
 
-onAuthStateChanged(auth, user => {
-  Store.stop(); document.body.classList.remove('boot');
-  if(!user){ tasks = []; document.body.classList.add('guest'); render(); return; }
-  document.body.classList.remove('guest');
-  $('#who').textContent = user.displayName || user.email || '';
-  Store.start(user.uid, arr => { tasks = arr; render(); tick(); });
-});
+if(!auth){ document.body.classList.remove('boot'); noAuth(); }
+else{
+  setTimeout(() => document.body.classList.remove('boot'), 3000);   // garante que a tela de entrada apareça
+  onAuthStateChanged(auth, user => {
+    Store.stop(); document.body.classList.remove('boot');
+    if(!user){ tasks = []; document.body.classList.add('guest'); render(); return; }
+    document.body.classList.remove('guest');
+    $('#who').textContent = user.displayName || user.email || '';
+    Store.start(user.uid, arr => { tasks = arr; render(); tick(); });
+  });
+}
 </script>
 </body>
 </html>
